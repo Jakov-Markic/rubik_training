@@ -1,0 +1,6 @@
+path: C:/Users/User/Desktop/SolveMeCube/rubik_training/detect_dataset_final
+train: images/train
+val: images/val
+nc: 1
+names:
+  - cube

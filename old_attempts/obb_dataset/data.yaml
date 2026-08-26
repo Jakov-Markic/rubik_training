@@ -1,0 +1,12 @@
+names:
+- class_0
+- class_1
+- class_2
+- class_3
+- class_4
+- class_5
+- class_6
+nc: 7
+path: C:\Users\User\Desktop\SolveMeCube\rubik_training\obb_dataset
+train: images/train
+val: images/val

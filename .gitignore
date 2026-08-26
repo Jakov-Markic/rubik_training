@@ -1,0 +1,39 @@
+# --- Python environment ---
+venv/
+__pycache__/
+*.pyc
+
+# --- Images & video ---
+# Dataset content, including images sourced from Kaggle that we don't have
+# redistribution rights for. Also strips training-run visualizations
+# (val_batch*.jpg etc.) since those are mosaics of the actual dataset images.
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.tif
+*.tiff
+*.webp
+*.gif
+*.mp4
+*.avi
+*.mov
+*.mkv
+
+# --- Trained model weights / exports ---
+# Large binaries, regenerate via the training scripts.
+*.pt
+*.pth
+*.ptl
+*.torchscript
+*.tflite
+*.onnx
+*.engine
+
+# --- Training run caches & logs ---
+*.cache
+*.log
+
+# --- OS junk ---
+Thumbs.db
+.DS_Store

@@ -1,0 +1,9 @@
+kpt_shape:
+- 8
+- 3
+names:
+- cube
+nc: 1
+path: C:\Users\User\Desktop\SolveMeCube\rubik_training\pose_dataset
+train: images/train
+val: images/val
