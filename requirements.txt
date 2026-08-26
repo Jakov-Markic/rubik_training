@@ -1,0 +1,12 @@
+# Core deps for the active pipeline (root-level scripts). Installs CPU-only
+# torch by default — see README.md for the CUDA install command.
+numpy==2.4.4
+opencv-python==5.0.0.93
+ultralytics==8.4.115
+torch==2.5.1
+torchvision==0.20.1
+torchaudio==2.5.1
+
+# old_attempts/ scripts are archived and may need extra packages not listed
+# here (pandas, kagglehub, datasets, scikit-learn, PyYAML, Pillow) — install
+# on demand if you actually run one of them.
