@@ -38,8 +38,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--category-name",
         type=str,
-        default="cube",
-        help="Category name to write into COCO categories",
+        default="cube_corners",
+        help=(
+            "Category name to write into COCO categories. Must match the "
+            "skeleton label's name in the CVAT task ('cube_corners' by "
+            "convention - see real_keypoints/keypoints2/video_coco's own "
+            "COCO exports), not the plain 'cube' bbox label, or CVAT's "
+            "import will fail with 'Label kp0 is not registered'."
+        ),
     )
     return parser.parse_args()
 

@@ -35,6 +35,21 @@ recur. **Retrained on the clean dataset 2026-08-24 as `cube_corners_8pt_cvat_v5`
 (pose mAP50-95 0.633 on val) — see "Deploying a trained checkpoint" below for
 its exact path and what's still needed to actually ship it.
 
+**v5 was also never deployed.** It fixed the contamination but nobody ran the
+Colab export step, so the app kept shipping v4. **`cube_corners_8pt_cvat_v6`**
+was a fresh run on that same clean dataset (no new source photos/videos were
+added between v5 and v6) — **this one *was* exported and deployed**, so v6 is
+the run currently shipping in the app as of 2026-08-31.
+
+**`cube_corners_8pt_cvat_v7`** (see "Training v7" below) adds real new data on
+top of v6's set: 3 new video clips recorded specifically to target the two
+weak spots the deployed v6 model was independently measured against (dim
+lighting, and the cube filling a small fraction of the frame), plus an
+expanded/corrected re-label of the original 7 videos, all in one 239-image
+CVAT batch (`coco2/`) that replaces the old `video_coco/` batch rather than
+sitting alongside it. Merged dataset: 340 images (306 train / 34 val), up from
+v5/v6's 183.
+
 **Known pitfall #2: Ultralytics doubles the project path on this machine.**
 Passing `--project runs/pose --name <run>` (the defaults) does not produce
 `runs/pose/<run>/weights/best.pt` as you'd expect — it lands one level
@@ -63,12 +78,48 @@ more CVAT labels), drop `--prepare` and rerun the same command — it reuses the
 existing merged dataset.
 
 The currently **deployed** run (what the app ships from today) is
-`runs/pose/cube_corners_8pt_cvat_v4/` — trained on the contaminated dataset,
-see the pitfall above. The latest **trained-but-not-yet-deployed** run is
-`runs/pose/runs/pose/cube_corners_8pt_cvat_v5/` (clean data, doubled path —
-see pitfall #2 above), which still needs the Colab export step below before
-it can replace v4 in the app. Older runs were archived to `old_attempts/runs/`
-— see below.
+`runs/pose/runs/pose/cube_corners_8pt_cvat_v6/` (doubled path — see pitfall #2
+above) — trained on the clean 183-image set. `runs/pose/cube_corners_8pt_cvat_v4/`
+(contaminated dataset) and `runs/pose/runs/pose/cube_corners_8pt_cvat_v5/`
+(clean, never deployed) are both superseded. **`cube_corners_8pt_cvat_v7`**
+(see "Training v7" just below) is a fresh run on 340 images meant to replace
+v6 — train it, then follow "Deploying a trained checkpoint" below to ship it.
+Older runs were archived to `old_attempts/runs/` — see below.
+
+### Training v7
+
+New CVAT-labeled data exists this round: `coco2/annotations/person_keypoints_default.json`
+(239 images, images live in `video_frames/`) — 3 newly-recorded clips
+(`vid1`/`vid2`/`vid3` in the filenames, 142 frames) specifically targeting dim
+lighting and a smaller/farther cube, plus a corrected, expanded re-label of
+the original 7 clips. **This replaces `video_coco/` as the video-frames batch
+— don't pass both.** `coco2` carries forward corrected labels for the same
+underlying frames `video_coco` covered (53 identical filenames, now
+re-labeled) plus adds frames `video_coco` never had; merging both would label
+a chunk of the same photos twice under two different annotation sets, which
+is exactly the kind of silent duplication that contaminated v4.
+
+The dataset has already been regenerated (confirmed clean: 0 self-intersecting
+corner quads across all 340 images, checked with
+`check_keypoint_label_consistency.py`) — 306 train / 34 val at
+`../shared_datasets/pose_dataset_combined_cvat_8pt/`. So training is just:
+
+```powershell
+.\venv\Scripts\python.exe train_cube_pose_8pt.py --device 0 --name cube_corners_8pt_cvat_v7
+```
+
+(`--name` defaults to `cube_corners_8pt_cvat_v7` already, so it's optional,
+but pass it explicitly so the run name doesn't go stale next time.) If you add
+more CVAT labels later and need to regenerate the dataset yourself, the
+command that produced today's merge was:
+
+```powershell
+.\venv\Scripts\python.exe train_cube_pose_8pt.py --prepare --device 0 --name cube_corners_8pt_cvat_v7 ^
+  --extra-json coco2\annotations\person_keypoints_default.json --extra-images video_frames
+```
+
+Training prints the resolved checkpoint path and a deploy reminder when it
+finishes — that's the path to upload in `colab_export_tflite.py`.
 
 ### Deploying a trained checkpoint to the app
 
@@ -82,8 +133,11 @@ automated/run locally — it always needs a manual Colab pass:**
 
 1. Open [colab_export_tflite.py](colab_export_tflite.py) — it has the exact
    cells to paste into a Google Colab notebook (free, no install).
-2. Upload your trained checkpoint — right now that's
-   `runs/pose/runs/pose/cube_corners_8pt_cvat_v5/weights/best.pt` — when prompted.
+2. Upload your trained checkpoint — once v7 finishes training that's
+   `runs/pose/runs/pose/cube_corners_8pt_cvat_v7/weights/best.pt` — when prompted.
+   (The exact path is also printed at the end of the training run — use that
+   if it differs, e.g. if Ultralytics didn't double the `runs/pose` segment
+   on your machine.)
 3. It downloads `cube_pose_8pt.tflite`.
 4. Copy that file to `solve_my_cube/assets/models/cube_pose_8pt.tflite`
    (replacing the existing one), then:
@@ -154,12 +208,14 @@ so CVAT opens with boxes/corners already roughly in place and labeling
 becomes "nudge into position" instead of "draw from scratch":
 
 ```powershell
-.\venv\Scripts\python.exe pseudo_label_real_cube_images.py --model runs\pose\cube_corners_8pt_cvat_v4\weights\best.pt --source video_frames --output video_pseudo_labels --flat --split train
+.\venv\Scripts\python.exe pseudo_label_real_cube_images.py --model runs\pose\runs\pose\cube_corners_8pt_cvat_v6\weights\best.pt --source video_frames --output video_pseudo_labels --flat --split train
 .\venv\Scripts\python.exe yolo_pose_to_coco_keypoints.py --images-dir video_pseudo_labels\images\train --labels-dir video_pseudo_labels\labels\train --output-json video_pseudo_labels\pseudo_coco.json
 ```
 
-`--model` is whatever checkpoint the app currently ships from (see
-`runs/pose/cube_corners_8pt_cvat_v4/weights/best.pt`). `--flat` tells the
+`--model` is whatever checkpoint the app currently ships from — update this
+path each time a new run actually gets deployed (see "Training v7" above;
+right now that's `runs/pose/runs/pose/cube_corners_8pt_cvat_v6/weights/best.pt`,
+the currently-deployed run, until v7 replaces it). `--flat` tells the
 pseudo-labeler to read `video_frames/` directly instead of expecting a
 `train/val` split. This only pseudo-labels frames the model actually detects
 *something* in — frames it misses entirely still need to be labeled from
@@ -243,7 +299,11 @@ Data (in `rubik_training/`, working pipeline state):
 
 - `videos_to_train_on/` — raw source clips
 - `video_frames/` — extracted frames (`near_duplicates/` = filtered-out subset)
-- `runs/pose/cube_corners_8pt_cvat_v4/` — latest trained run (weights at `weights/best.pt`)
+- `runs/pose/cube_corners_8pt_cvat_v4/` — contaminated dataset (see pitfall above), superseded
+- `runs/pose/runs/pose/cube_corners_8pt_cvat_v5/` — clean-data run, trained but never exported/deployed
+- `runs/pose/runs/pose/cube_corners_8pt_cvat_v6/` — currently **deployed** run
+- `runs/pose/runs/pose/cube_corners_8pt_cvat_v7/` — latest run (see "Training v7" above), weights at `weights/best.pt`
+- `coco2/` — CVAT COCO-keypoints export for the 3 new video clips + re-labeled originals (239 images; 340 total once merged with real_life/real_cube), replaces `video_coco/` as the video-frames batch
 - `exported/` — local TFLite/PyTorch export artifacts
 - `yolov8n-pose.pt` — base COCO-pretrained checkpoint the training script fine-tunes from
 

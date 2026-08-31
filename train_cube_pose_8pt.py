@@ -106,7 +106,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", type=str, default="0")
     parser.add_argument("--model", type=str, default="yolov8n-pose.pt", help="Base pose checkpoint to fine-tune from.")
     parser.add_argument("--project", type=str, default="runs/pose")
-    parser.add_argument("--name", type=str, default="cube_corners_8pt_cvat_v3")
+    parser.add_argument("--name", type=str, default="cube_corners_8pt_cvat_v7")
     parser.add_argument("--patience", type=int, default=60)
     parser.add_argument("--degrees", type=float, default=18.0)
     parser.add_argument("--translate", type=float, default=0.08)

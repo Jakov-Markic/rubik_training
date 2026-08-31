@@ -7,10 +7,11 @@
 #   2. Paste each of the blocks below into separate cells (or all into one), run in order.
 #   3. When prompted, upload your trained checkpoint:
 #      rubik_training/runs/pose/<project>/<name>/weights/best.pt
-#      (currently: rubik_training/runs/pose/cube_corners_8pt_cvat_v4/weights/best.pt)
+#      (currently: rubik_training/runs/pose/runs/pose/cube_corners_8pt_cvat_v7/weights/best.pt
+#      - see the "Known pitfall #2" note in README_TRAINING.md for why it's nested twice)
 #   4. The last cell downloads cube_pose_8pt.tflite to your computer's Downloads folder.
-#   5. Move that file into: rubik_training/exported/cube_pose_8pt.tflite
-#      (create the "exported" folder if it doesn't exist) and let Claude know it's there.
+#   5. Copy that file to: solve_my_cube/assets/models/cube_pose_8pt.tflite
+#      (replacing the existing one) - that's the file the Flutter app actually loads.
 
 # --- Cell 1: install ---
 # !pip install -q ultralytics
