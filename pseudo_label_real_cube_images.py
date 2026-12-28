@@ -16,7 +16,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--model', type=Path, required=True, help='Trained pose model checkpoint (.pt)')
     parser.add_argument('--source', type=Path, default=SHARED_DATA / 'detect_dataset_final' / 'images', help='Folder containing train/val image splits')
     parser.add_argument('--output', type=Path, default=SHARED_DATA / 'detect_dataset_final' / 'pseudo_labels', help='Where to write generated labels')
-    parser.add_argument('--imgsz', type=int, default=640, help='Inference image size')
+    parser.add_argument('--imgsz', type=int, default=320, help='Inference image size (320 = what the app runs and v8+ are trained at)')
     parser.add_argument('--conf', type=float, default=0.20, help='Minimum confidence threshold for detections')
     parser.add_argument('--split', type=str, default='train', choices=['train', 'val'], help='Which split to pseudo-label')
     parser.add_argument(

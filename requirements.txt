@@ -6,6 +6,14 @@ ultralytics==8.4.115
 torch==2.5.1
 torchvision==0.20.1
 torchaudio==2.5.1
+# Blur / JPEG augmentation in train_cube_pose_8pt.py (--blur-p). Optional: training
+# still runs without it, just without those augmentations.
+albumentations==2.0.8
+# Tests: python -m pytest tests
+pytest
+# export_tflite.py runs on Linux/macOS only (Colab or WSL) and installs its own
+# LiteRT dependencies via Ultralytics. evaluate_sticker_hits.py needs
+# ai-edge-litert only to score .tflite files (pip install ai-edge-litert).
 
 # old_attempts/ scripts are archived and may need extra packages not listed
 # here (pandas, kagglehub, datasets, scikit-learn, PyYAML, Pillow) — install

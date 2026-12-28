@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,8 @@ import torch
 from torch import nn
 from torch.utils.mobile_optimizer import optimize_for_mobile
 from ultralytics import YOLO
+
+from cube_geometry import NUM_KEYPOINTS
 
 
 ROOT = Path(__file__).resolve().parent
@@ -22,7 +25,6 @@ SHARED_DATA = ROOT.parent / "shared_datasets"
 # only works on Linux/macOS (see colab_export_tflite.py) - this PyTorch export is
 # just a local convenience artifact, not part of the deployment path.
 PYTORCH_EXPORT_DIR = ROOT / "exported"
-NUM_KEYPOINTS = 8
 
 
 def parse_args() -> argparse.Namespace:
@@ -88,29 +90,72 @@ def parse_args() -> argparse.Namespace:
         default=SHARED_DATA / "pose_dataset_combined_cvat_8pt",
         help="Where the YOLO pose dataset is written.",
     )
+    parser.add_argument(
+        "--group-window",
+        action="append",
+        default=None,
+        metavar="TAG=N",
+        help=(
+            "--prepare: split numbered photo sets that are not video clips into blocks of N "
+            "for the train/val split (see coco_keypoints_to_yolo_pose.py). Default: real_cube=10."
+        ),
+    )
+    parser.add_argument(
+        "--test-group",
+        action="append",
+        default=[],
+        metavar="REGEX",
+        help="--prepare: groups (e.g. 'extra1/vid3') held out as a test split. Repeatable.",
+    )
+    parser.add_argument(
+        "--frame-split",
+        action="store_true",
+        help="--prepare: use the old per-frame random split (leaks neighbouring video frames into val).",
+    )
     parser.add_argument("--epochs", type=int, default=240)
-    parser.add_argument("--imgsz", type=int, default=640, help="Training resolution.")
+    parser.add_argument(
+        "--imgsz",
+        type=int,
+        default=320,
+        help=(
+            "Training resolution. Defaults to the app's input size: v7 was trained at 640 "
+            "but runs at 320 on the phone, and its pose mAP50-95 dropped from 0.72 to 0.49 "
+            "at 320. Training at the deployed size also makes Ultralytics pick best.pt by "
+            "a metric measured at that size."
+        ),
+    )
     parser.add_argument(
         "--mobile-imgsz",
         type=int,
         default=320,
         help=(
-            "Resolution the mobile (Flutter) model is exported/traced at. Kept smaller "
-            "than --imgsz on purpose: a full 640px YOLO-pose forward pass is too slow for "
-            "real-time CPU inference on a phone (multi-second per frame). 320 cuts compute "
-            "~4x versus 640 with a modest accuracy tradeoff. Must match RubikDetector.inputSize "
-            "in solve_my_cube/lib/services/detector_service.dart."
+            "Resolution the mobile (Flutter) model is exported and evaluated at. A 640px "
+            "YOLO-pose forward pass is too slow for real-time inference on a phone. Must "
+            "match RubikDetector.inputSize in solve_my_cube/lib/services/detector_service.dart."
         ),
     )
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--device", type=str, default="0")
-    parser.add_argument("--model", type=str, default="yolov8n-pose.pt", help="Base pose checkpoint to fine-tune from.")
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="yolov8n-pose.pt",
+        help="Base pose checkpoint to fine-tune from (a previous run's best.pt works too).",
+    )
     parser.add_argument("--project", type=str, default="runs/pose")
-    parser.add_argument("--name", type=str, default="cube_corners_8pt_cvat_v7")
+    parser.add_argument("--name", type=str, default="cube_corners_8pt_cvat_v8")
     parser.add_argument("--patience", type=int, default=60)
-    parser.add_argument("--degrees", type=float, default=18.0)
+    parser.add_argument(
+        "--degrees",
+        type=float,
+        default=25.0,
+        help=(
+            "Max random roll. Labels already span about +-60 deg of roll. Much more than "
+            "~30 starts to cross the 45 deg point where the top edge (and so kp0) changes."
+        ),
+    )
     parser.add_argument("--translate", type=float, default=0.08)
-    parser.add_argument("--scale", type=float, default=0.25)
+    parser.add_argument("--scale", type=float, default=0.4, help="Zoom range; small and far cubes are a measured weak spot.")
     parser.add_argument("--shear", type=float, default=2.0)
     parser.add_argument("--perspective", type=float, default=0.0005)
     parser.add_argument("--mosaic", type=float, default=0.15)
@@ -118,7 +163,25 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--erasing", type=float, default=0.1)
     parser.add_argument("--hsv-h", type=float, default=0.015)
     parser.add_argument("--hsv-s", type=float, default=0.5)
-    parser.add_argument("--hsv-v", type=float, default=0.35)
+    parser.add_argument("--hsv-v", type=float, default=0.45, help="Brightness jitter; dim light is a measured weak spot.")
+    parser.add_argument(
+        "--fliplr",
+        type=float,
+        default=0.5,
+        help=(
+            "Horizontal flip probability. Only used when data.yaml has flip_idx, which "
+            "coco_keypoints_to_yolo_pose.py writes for canonical labels."
+        ),
+    )
+    parser.add_argument(
+        "--blur-p",
+        type=float,
+        default=0.15,
+        help=(
+            "Probability of motion blur, Gaussian blur and JPEG compression, like live "
+            "phone preview frames. Needs the albumentations package; 0 disables."
+        ),
+    )
     parser.add_argument("--optimizer", type=str, default="AdamW")
     parser.add_argument("--lr0", type=float, default=0.001)
     parser.add_argument("--close-mosaic", type=int, default=20)
@@ -134,7 +197,12 @@ def parse_args() -> argparse.Namespace:
         "--weights",
         type=Path,
         default=None,
-        help="Checkpoint to export when --export-only is set. Defaults to runs/pose/<project>/<name>/weights/best.pt.",
+        help="Checkpoint to export when --export-only is set. Defaults to the newest <name>/weights/best.pt under runs/.",
+    )
+    parser.add_argument(
+        "--skip-report",
+        action="store_true",
+        help="Don't run the sticker-hit report (evaluate_sticker_hits.py) after training.",
     )
     parser.add_argument(
         "--export-pytorch",
@@ -198,13 +266,46 @@ def prepare_dataset(args: argparse.Namespace) -> None:
             "--train-ratio", "0.9",
             "--seed", "42",
         ]
+        + (["--split-mode", "frame"] if args.frame_split else [])
+        + [a for w in (args.group_window or ["real_cube=10"]) for a in ("--group-window", w)]
+        + [a for t in args.test_group for a in ("--test-group", t)]
     )
+
+
+def _data_yaml_has_flip_idx(data_yaml: Path) -> bool:
+    return any(line.startswith("flip_idx:") for line in data_yaml.read_text(encoding="utf-8").splitlines())
+
+
+def _blur_augmentations(p: float) -> list | None:
+    """Pixel-only Albumentations transforms (keypoints are unaffected)."""
+    if p <= 0:
+        return None
+    try:
+        import albumentations as A
+    except ImportError:
+        print("WARNING: albumentations is not installed, so --blur-p is ignored (pip install albumentations).")
+        return None
+    return [
+        A.MotionBlur(blur_limit=(3, 9), p=p),
+        A.GaussianBlur(blur_limit=(3, 7), p=p / 2),
+        A.ImageCompression(quality_range=(40, 95), p=p),
+    ]
 
 
 def train(args: argparse.Namespace) -> Path:
     data_yaml = args.pose_output_root / "data.yaml"
     if not data_yaml.exists():
         raise FileNotFoundError(f"Dataset YAML not found: {data_yaml}. Run with --prepare first.")
+
+    fliplr = args.fliplr
+    if fliplr > 0 and not _data_yaml_has_flip_idx(data_yaml):
+        print("WARNING: data.yaml has no flip_idx (labels not canonical), so fliplr is turned off. Re-run with --prepare.")
+        fliplr = 0.0
+
+    extra = {}
+    augmentations = _blur_augmentations(args.blur_p)
+    if augmentations:
+        extra["augmentations"] = augmentations
 
     model = YOLO(args.model)
     model.train(
@@ -231,10 +332,11 @@ def train(args: argparse.Namespace) -> Path:
         hsv_h=args.hsv_h,
         hsv_s=args.hsv_s,
         hsv_v=args.hsv_v,
-        fliplr=0.0,
+        fliplr=fliplr,
         flipud=0.0,
         close_mosaic=args.close_mosaic,
         verbose=True,
+        **extra,
     )
 
     # Ultralytics resolves `project` against its own global runs_dir setting
@@ -346,6 +448,25 @@ def export_for_flutter(weights_path: Path, imgsz: int) -> tuple[Path, Path]:
     return dst_torchscript, dst_ptl
 
 
+def find_best_weights(name: str) -> Path | None:
+    """Newest <name>/weights/best.pt under runs/, wherever Ultralytics put it."""
+    candidates = [p for p in (ROOT / "runs").glob(f"**/{name}/weights/best.pt")]
+    return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
+
+
+def sticker_report(best: Path, args: argparse.Namespace) -> None:
+    """App-realistic report on val (and test, if present), saved next to the run."""
+    from evaluate_sticker_hits import evaluate, print_report
+
+    run_dir = best.parent.parent
+    for split in ("val", "test"):
+        if not (args.pose_output_root / "images" / split).is_dir():
+            continue
+        report = evaluate(best, args.pose_output_root, split, args.mobile_imgsz)
+        print_report(report)
+        (run_dir / f"sticker_report_{split}.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+
+
 def main() -> None:
     args = parse_args()
 
@@ -355,7 +476,7 @@ def main() -> None:
     if args.export_only:
         weights = args.weights
         if weights is None:
-            weights = Path(args.project) / args.name / "weights" / "best.pt"
+            weights = find_best_weights(args.name) or Path(args.project) / args.name / "weights" / "best.pt"
         if not weights.exists():
             raise FileNotFoundError(f"Checkpoint not found: {weights}")
         export_for_flutter(weights, args.mobile_imgsz)
@@ -364,15 +485,17 @@ def main() -> None:
     best = train(args)
     print(f"Training finished. Best checkpoint: {best}")
 
+    if not args.skip_report:
+        sticker_report(best, args)
+
     if args.export_pytorch:
         export_for_flutter(best, args.mobile_imgsz)
 
     print(
         "\nTo deploy this checkpoint to the Flutter app:\n"
-        "  1. Run colab_export_tflite.py on Google Colab (upload this checkpoint):\n"
-        f"       {best}\n"
-        "  2. Download the resulting cube_pose_8pt.tflite\n"
-        "  3. Copy it to: solve_my_cube/assets/models/cube_pose_8pt.tflite\n"
+        "  1. Run export_tflite.py on Linux/macOS, or the cells in colab_export_tflite.py on Colab,\n"
+        f"     with this checkpoint: {best}\n"
+        "  2. Copy cube_pose_8pt.tflite and model_contract.json to solve_my_cube/assets/models/\n"
     )
 
 

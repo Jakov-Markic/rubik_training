@@ -1,5 +1,77 @@
 # Rubik Training Usage
 
+## v8 changes (2026-12) — read this first
+
+**Shipped today: `cube_corners_8pt_cvat_v7`** (exported 2026-08-31, float32,
+320 px). Earlier notes below that call v6 "deployed" are out of date: the
+`.tflite` in the app carries v7's export timestamp.
+
+Measured on v7 with the app's preprocessing (`evaluate_sticker_hits.py`, v7's
+own 34-image val split): **67.3% of sticker sample points land on the right
+sticker, all 9 right on 47% of images**. Four things were holding it back, and
+v8 fixes them in the pipeline:
+
+| Problem | Fix (where) |
+|---|---|
+| Trained at 640, runs at 320 (pose mAP50-95 0.72 → 0.49) | `--imgsz` now defaults to 320, so best.pt is also picked at 320 (`train_cube_pose_8pt.py`) |
+| Val leaked: neighbouring video frames on both sides of the split | Split by clip / photo session, optional held-out `test` groups, `split.json` written (`coco_keypoints_to_yolo_pose.py`) |
+| Corner order inconsistent near 45° (49 of 340 labels) | Labels are canonicalised in code; this also makes horizontal flips valid, so `fliplr=0.5` with `flip_idx` (`cube_geometry.py`) |
+| 21 of 340 images silently skipped by Ultralytics ("corrupt" label: a corner guessed outside the frame) | Such corners become v=0 and the box is clipped, so the image is kept |
+
+Also new: blur/JPEG augmentation, a sticker-hit report after every training
+run (`sticker_report_val.json` next to the weights), `export_tflite.py` which
+writes `model_contract.json` next to the `.tflite`, and unit tests
+(`python -m pytest tests`).
+
+### Canonical corner order (`cube_geometry.py`)
+
+- kp0-3 = front face, clockwise in the image. Front = the camera-facing face
+  with the largest projected area (all 8 labelled positions are used, v=1
+  guesses included).
+- kp0 = left end of the front face's **top edge** (the edge whose midpoint is
+  highest in the image); kp1 its right end; kp2, kp3 follow clockwise.
+- kp(i+4) = the back corner joined to kp(i).
+- A label whose kp0-3 run counter-clockwise is treated as mirrored and fixed.
+  Labels with any v=0 corner are left untouched.
+- Horizontal flip: `flip_idx = [1, 0, 3, 2, 5, 4, 7, 6]` maps a canonical label
+  to a canonical label exactly (tested).
+- The ambiguity at exactly 45° roll / yaw remains, but it is now resolved the
+  same way every time. `--degrees` is 25 so augmentation rarely crosses it.
+
+### Train/val split (`coco_keypoints_to_yolo_pose.py`)
+
+- Group id per image: `<tag>/<clip>` for `<clip>_<frame>` names (video frames),
+  `<tag>/<first timestamp>` for `YYYYMMDD_HHMMSS` photos (new session after a
+  gap > `--session-gap-s`, default 10 s), `<tag>/<prefix>#<n // N>` when
+  `--group-window TAG=N` is given (training passes `real_cube=10`).
+- Per dataset tag, groups are shuffled with `random.Random(42)` and moved to
+  val while that brings val closer to 10% of the tag; a tag is never left
+  without training images.
+- `--test-group REGEX` (repeatable) sends whole groups to a `test` split that
+  is never trained on or used to pick best.pt. Record new clips through the app
+  and hold them out this way.
+- `split.json` lists every image's split and group; `--split-from split.json`
+  reuses it (e.g. in rubik_training_cpp, so both trainers see the same split).
+- On today's 340 images: train 286 / val 54 (val = clip `vid1`, two
+  `real_cube` blocks, one `real_life` session). Numbers on this val are not
+  comparable with v7's frame split.
+- `--frame-split` (train script) / `--split-mode frame` reproduces the old split.
+
+### Training v8
+
+```powershell
+.\venv\Scripts\python.exe -m pip install albumentations==2.0.8
+.\venv\Scripts\python.exe train_cube_pose_8pt.py --prepare --device 0 --name cube_corners_8pt_cvat_v8 ^
+  --extra-json coco2\annotations\person_keypoints_default.json --extra-images video_frames
+```
+
+Defaults that changed: `--imgsz 320` (was 640), `--degrees 25` (18),
+`--scale 0.4` (0.25), `--hsv-v 0.45` (0.35), `--fliplr 0.5` (0, only used when
+data.yaml has `flip_idx`), `--blur-p 0.15` (new), `--name ..._v8`.
+Faster alternative: fine-tune v7 at 320 with `--model <v7 best.pt> --epochs 80`.
+When training ends it prints the sticker-hit report for val (and test) at
+`--mobile-imgsz`; compare `sticker_hit_rate` between runs, not pose mAP alone.
+
 ## Current workflow: single-stage 8-keypoint pose model (Flutter-connected)
 
 The active entrypoint is `train_cube_pose_8pt.py`. This trains the model the
@@ -77,9 +149,8 @@ If you've already run `--prepare` once and just want to retrain (e.g. after addi
 more CVAT labels), drop `--prepare` and rerun the same command — it reuses the
 existing merged dataset.
 
-The currently **deployed** run (what the app ships from today) is
-`runs/pose/runs/pose/cube_corners_8pt_cvat_v6/` (doubled path — see pitfall #2
-above) — trained on the clean 183-image set. `runs/pose/cube_corners_8pt_cvat_v4/`
+The currently **deployed** run is **v7** (see "v8 changes" at the top; v6 was
+replaced on 2026-08-31). `runs/pose/cube_corners_8pt_cvat_v4/`
 (contaminated dataset) and `runs/pose/runs/pose/cube_corners_8pt_cvat_v5/`
 (clean, never deployed) are both superseded. **`cube_corners_8pt_cvat_v7`**
 (see "Training v7" just below) is a fresh run on 340 images meant to replace
@@ -132,15 +203,13 @@ somewhere else. **This is the one step in the whole pipeline that can't be
 automated/run locally — it always needs a manual Colab pass:**
 
 1. Open [colab_export_tflite.py](colab_export_tflite.py) — it has the exact
-   cells to paste into a Google Colab notebook (free, no install).
-2. Upload your trained checkpoint — once v7 finishes training that's
-   `runs/pose/runs/pose/cube_corners_8pt_cvat_v7/weights/best.pt` — when prompted.
-   (The exact path is also printed at the end of the training run — use that
-   if it differs, e.g. if Ultralytics didn't double the `runs/pose` segment
-   on your machine.)
-3. It downloads `cube_pose_8pt.tflite`.
-4. Copy that file to `solve_my_cube/assets/models/cube_pose_8pt.tflite`
-   (replacing the existing one), then:
+   cells to paste into a Google Colab notebook (free, no install). On WSL or
+   Linux you can run `python export_tflite.py --weights <best.pt>` directly.
+2. Upload your trained checkpoint (the path is printed at the end of the
+   training run, e.g. `runs/pose/runs/pose/cube_corners_8pt_cvat_v8/weights/best.pt`),
+   plus its `args.yaml` and `sticker_report_*.json` if you want them recorded.
+3. It downloads `cube_pose_8pt.tflite` and `model_contract.json`.
+4. Copy both to `solve_my_cube/assets/models/` (replacing the old model), then:
 
 ```powershell
 cd ..\solve_my_cube
@@ -148,10 +217,13 @@ flutter pub get
 flutter run
 ```
 
-The export uses `--mobile-imgsz` (320 by default, independent from training's
-640) — a full 640px forward pass is too slow for real-time CPU/GPU inference
-on a phone. This must match `RubikDetector.inputSize` in
+The export uses 320 px — a full 640px forward pass is too slow for real-time
+inference on a phone — and training now uses the same size. This must match `RubikDetector.inputSize` in
 `detector_service.dart`; both are commented pointing at each other.
+
+Size: Ultralytics >= 8.4.83 exports LiteRT and no longer offers FP16. Measured
+on v7: float32 12.7 MB, 67.3% sticker hits; `--precision w8a32` (INT8 weights)
+3.4 MB, 65.0%. Check w8a32 on the phone's GPU delegate before switching.
 
 `train_cube_pose_8pt.py --export-pytorch` / `--export-only` can also produce a
 local PyTorch `.ptl`/`.torchscript` export into `rubik_training/exported/` (a
@@ -208,14 +280,15 @@ so CVAT opens with boxes/corners already roughly in place and labeling
 becomes "nudge into position" instead of "draw from scratch":
 
 ```powershell
-.\venv\Scripts\python.exe pseudo_label_real_cube_images.py --model runs\pose\runs\pose\cube_corners_8pt_cvat_v6\weights\best.pt --source video_frames --output video_pseudo_labels --flat --split train
+.\venv\Scripts\python.exe pseudo_label_real_cube_images.py --model runs\pose\runs\pose\cube_corners_8pt_cvat_v7\weights\best.pt --source video_frames --output video_pseudo_labels --flat --split train
 .\venv\Scripts\python.exe yolo_pose_to_coco_keypoints.py --images-dir video_pseudo_labels\images\train --labels-dir video_pseudo_labels\labels\train --output-json video_pseudo_labels\pseudo_coco.json
 ```
 
 `--model` is whatever checkpoint the app currently ships from — update this
-path each time a new run actually gets deployed (see "Training v7" above;
-right now that's `runs/pose/runs/pose/cube_corners_8pt_cvat_v6/weights/best.pt`,
-the currently-deployed run, until v7 replaces it). `--flat` tells the
+path each time a new run actually gets deployed (right now that's
+`runs/pose/runs/pose/cube_corners_8pt_cvat_v7/weights/best.pt`). Pseudo-labels
+are written in the model's own corner order; `--prepare` canonicalises them
+after you correct them in CVAT, so you don't need to fix the order by hand. `--flat` tells the
 pseudo-labeler to read `video_frames/` directly instead of expecting a
 `train/val` split. This only pseudo-labels frames the model actually detects
 *something* in — frames it misses entirely still need to be labeled from
@@ -292,8 +365,12 @@ Scripts, in pipeline order:
 - `yolo_pose_to_coco_keypoints.py` — converts those pseudo-labels to a COCO JSON for CVAT upload
 - `check_keypoint_label_consistency.py` / `visualize_keypoint_labels.py` — QA on any CVAT COCO-keypoints export
 - `merge_coco_keypoints_datasets.py` / `coco_keypoints_to_yolo_pose.py` — called internally by `train_cube_pose_8pt.py --prepare`
-- `train_cube_pose_8pt.py` — trains + can export the model
-- `colab_export_tflite.py` — Colab notebook cells to produce the TFLite the app actually loads
+- `cube_geometry.py` — the canonical corner-order rule and sticker-grid math (shared)
+- `train_cube_pose_8pt.py` — trains, then writes the sticker-hit report
+- `evaluate_sticker_hits.py` — app-realistic accuracy of a `.pt` or `.tflite` on a split
+- `export_tflite.py` — `.tflite` + `model_contract.json` for the app (Linux/macOS)
+- `colab_export_tflite.py` — Colab notebook cells that run `export_tflite.py`
+- `tests/` — `python -m pytest tests`
 
 Data (in `rubik_training/`, working pipeline state):
 
@@ -301,8 +378,8 @@ Data (in `rubik_training/`, working pipeline state):
 - `video_frames/` — extracted frames (`near_duplicates/` = filtered-out subset)
 - `runs/pose/cube_corners_8pt_cvat_v4/` — contaminated dataset (see pitfall above), superseded
 - `runs/pose/runs/pose/cube_corners_8pt_cvat_v5/` — clean-data run, trained but never exported/deployed
-- `runs/pose/runs/pose/cube_corners_8pt_cvat_v6/` — currently **deployed** run
-- `runs/pose/runs/pose/cube_corners_8pt_cvat_v7/` — latest run (see "Training v7" above), weights at `weights/best.pt`
+- `runs/pose/runs/pose/cube_corners_8pt_cvat_v6/` — superseded by v7
+- `runs/pose/runs/pose/cube_corners_8pt_cvat_v7/` — currently **deployed** run, weights at `weights/best.pt`
 - `coco2/` — CVAT COCO-keypoints export for the 3 new video clips + re-labeled originals (239 images; 340 total once merged with real_life/real_cube), replaces `video_coco/` as the video-frames batch
 - `exported/` — local TFLite/PyTorch export artifacts
 - `yolov8n-pose.pt` — base COCO-pretrained checkpoint the training script fine-tunes from
